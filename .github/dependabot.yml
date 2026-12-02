@@ -1,0 +1,18 @@
+# Dependabot keeps dependencies current and opens pull requests for updates.
+version: 2
+updates:
+  # Keeps the pinned GitHub Actions SHAs (and their version comments) up to date.
+  - package-ecosystem: github-actions
+    directory: "/"
+    schedule:
+      interval: weekly
+    groups:
+      actions:
+        patterns: ["*"]
+
+  # Proposes updates for the application's npm dependencies.
+  - package-ecosystem: npm
+    directory: "/juice-shop"
+    schedule:
+      interval: weekly
+    open-pull-requests-limit: 5
