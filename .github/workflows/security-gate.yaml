@@ -1,56 +1,134 @@
 name: Security Gate
 
+# Runs on every pull request, and on pushes to main (the protected branch).
 on:
-  push:
   pull_request:
+  push:
+    branches: [main]
+  workflow_dispatch:
 
-permissions:
-  contents: read
-  actions: read
-  security-events: write
+# Least privilege: no permissions by default; each job asks only for what it needs.
+permissions: {}
+
+# Cancel an older run of the same branch when a newer commit arrives.
+concurrency:
+  group: security-gate-${{ github.ref }}
+  cancel-in-progress: true
 
 jobs:
+  # ── Layer 1: static analysis (SAST) ────────────────────────────────────────
   sast:
     name: SAST (Semgrep)
     runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      actions: read
+      security-events: write          # upload results to Code scanning
     steps:
-      - uses: actions/checkout@v4
-      - run: pip install semgrep
+      # Every action is pinned to a full commit SHA; the comment shows the version.
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      # Semgrep's open-source rules, pinned to one commit so the rules can't change underneath us.
+      - name: Check out pinned Semgrep rules
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          repository: semgrep/semgrep-rules
+          ref: a5ad1714f00c9f7fde980cab0ea1d6dc6d414fd2
+          path: semgrep-rules
+          persist-credentials: false
+
+      - uses: actions/setup-python@ece7cb06caefa5fff74198d8649806c4678c61a1 # v6.3.0
+        with:
+          python-version: "3.12"
+
+      - name: Install Semgrep (pinned version)
+        run: pip install semgrep==1.187.0
+
+      # Rules chosen for this app's stack (Express, Sequelize, JWT, Angular),
+      # plus project-specific rules in .semgrep/ and checks on our own workflows.
       - name: Run Semgrep
-        run: semgrep --config auto --error --sarif --output semgrep.sarif .
-      - name: Upload Semgrep results
-        if: ${{ !cancelled() }}
-        uses: github/codeql-action/upload-sarif@v4
+        run: |
+          R=semgrep-rules
+          semgrep scan --metrics=off --error \
+            --config .semgrep/ \
+            --config $R/javascript/express/security \
+            --config $R/javascript/sequelize/security \
+            --config $R/javascript/jsonwebtoken/security \
+            --config $R/javascript/lang/security \
+            --config $R/javascript/node-crypto/security \
+            --config $R/javascript/angular/security \
+            --config $R/typescript/angular/security \
+            --config $R/typescript/lang/security \
+            --config $R/yaml/github-actions/security \
+            --sarif --output semgrep.sarif .
+
+      - name: Upload Semgrep results to Code scanning
+        if: ${{ !cancelled() && hashFiles('semgrep.sarif') != '' }}
+        uses: github/codeql-action/upload-sarif@915412ff23e8b7659517e607487dbeae018f2934 # v4.39.5
         with:
           sarif_file: semgrep.sarif
           category: semgrep
 
+  # ── Layer 2: dependencies (SBOM + SCA) ─────────────────────────────────────
   sca:
     name: SCA (Grype)
     runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      actions: read
+      security-events: write
     steps:
-      - uses: actions/checkout@v4
-      - uses: anchore/scan-action@v4
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      # Bill of materials for every run, kept as a downloadable artifact for 90 days.
+      - name: Generate SBOM
+        uses: anchore/sbom-action@dfcb83b97731532d72be422cbc51ee64adb6fd56 # v0.24.4
+        with:
+          path: .
+          format: cyclonedx-json
+          output-file: sbom.cdx.json
+          artifact-name: sbom.cdx.json
+          upload-artifact-retention: 90
+
+      - name: Scan dependencies with Grype
         id: grype
+        uses: anchore/scan-action@11983a512817154c80a9db660c1a184be7513ed6 # v7.4.3
         with:
-          path: "."
+          path: .
           fail-build: true
-          severity-cutoff: high
+          severity-cutoff: high         # gate policy: fail on High or Critical
           output-format: sarif
-      - name: Upload Grype results
-        if: ${{ !cancelled() }}
-        uses: github/codeql-action/upload-sarif@v4
+          output-file: grype.sarif
+
+      - name: Count Grype results
+        if: ${{ !cancelled() && hashFiles('grype.sarif') != '' }}
+        run: echo "Grype SARIF results:" $(jq '[.runs[].results[]] | length' grype.sarif)
+
+      - name: Upload Grype results to Code scanning
+        if: ${{ !cancelled() && hashFiles('grype.sarif') != '' }}
+        uses: github/codeql-action/upload-sarif@915412ff23e8b7659517e607487dbeae018f2934 # v4.39.5
         with:
-          sarif_file: ${{ steps.grype.outputs.sarif }}
+          sarif_file: grype.sarif
           category: grype
 
+  # ── Layer 3: hard-coded secrets ────────────────────────────────────────────
   secrets:
     name: Secrets (Gitleaks)
     runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      pull-requests: read             # read the commits in a pull request
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
-          fetch-depth: 0
-      - uses: gitleaks/gitleaks-action@v2
+          fetch-depth: 0                # full history, not just the latest commit
+          persist-credentials: false
+
+      - uses: gitleaks/gitleaks-action@e0c47f4f8be36e29cdc102c57e68cb5cbf0e8d1e # v3.0.0
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          GITLEAKS_ENABLE_COMMENTS: "false"   # no PR comments, so no write permission needed

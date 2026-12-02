@@ -1,0 +1,20 @@
+# Paths Semgrep should not scan in this repository.
+# Defining this file replaces Semgrep's built-in ignore list, so the usual
+# build and dependency folders are listed here too.
+
+# Dependencies and build output
+node_modules/
+dist/
+build/
+*.min.js
+
+# Juice Shop coding-challenge snippets: deliberately broken code samples,
+# not part of the running application (they also fail to parse).
+juice-shop/data/static/codefixes/
+
+# Test code: findings here do not affect the deployed application
+juice-shop/test/
+juice-shop/**/*.spec.ts
+
+# Semgrep's rule repository, checked out by the workflow at scan time
+semgrep-rules/

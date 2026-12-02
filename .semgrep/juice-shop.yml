@@ -1,0 +1,88 @@
+# Application-specific Semgrep rules for this project's Juice Shop backend.
+# They target patterns found in this codebase (lib/insecurity.ts, routes/*.ts)
+# so that each finding points at a risk the project actually has.
+rules:
+  - id: juice-shop-eval-in-server-code
+    languages: [typescript, javascript]
+    severity: ERROR
+    message: >-
+      eval() in server code runs a string as code. If any part of the string
+      comes from a request, an attacker can run arbitrary code on the server.
+      Replace eval() with a safe parser or a fixed lookup.
+    pattern: eval(...)
+    paths:
+      include: ["**/routes/**", "**/lib/**", "**/server.ts"]
+    metadata:
+      category: security
+      cwe: "CWE-95: Eval Injection"
+      owasp: "A03:2021 - Injection"
+      confidence: HIGH
+
+  - id: juice-shop-raw-sql-template-literal
+    languages: [typescript, javascript]
+    severity: ERROR
+    message: >-
+      Raw SQL is built with a template literal and passed to sequelize.query().
+      Values interpolated into the string are not escaped, which allows SQL
+      injection. Use bound parameters (the `replacements` or `bind` option) or
+      a model query instead.
+    pattern-either:
+      - pattern: $DB.sequelize.query(`...${$X}...`, ...)
+      - pattern: $DB.query(`...${$X}...`, ...)
+    metadata:
+      category: security
+      cwe: "CWE-89: SQL Injection"
+      owasp: "A03:2021 - Injection"
+      confidence: HIGH
+
+  - id: juice-shop-weak-password-hash
+    languages: [typescript, javascript]
+    severity: ERROR
+    message: >-
+      MD5 or SHA-1 is used to hash data. These are fast, unsalted hashes and
+      unsuitable for passwords. Use bcrypt, scrypt or Argon2 for passwords.
+    pattern-either:
+      - pattern: $CRYPTO.createHash("md5")
+      - pattern: $CRYPTO.createHash("sha1")
+    paths:
+      include: ["**/routes/**", "**/lib/**"]
+    metadata:
+      category: security
+      cwe: "CWE-916: Use of Password Hash With Insufficient Computational Effort"
+      owasp: "A02:2021 - Cryptographic Failures"
+      confidence: MEDIUM
+
+  - id: juice-shop-redirect-allowlist-substring-match
+    languages: [typescript, javascript]
+    severity: ERROR
+    message: >-
+      The redirect allowlist checks URLs with includes(). Any URL that merely
+      contains an allowed URL (for example in a query string) passes, which
+      allows open redirects. Parse the URL and compare origin and path exactly.
+    patterns:
+      - pattern-inside: |
+          const isRedirectAllowed = ($URL: string) => { ... }
+      - pattern: $URL.includes($ALLOWED)
+    metadata:
+      category: security
+      cwe: "CWE-601: Open Redirect"
+      owasp: "A01:2021 - Broken Access Control"
+      confidence: HIGH
+
+  - id: juice-shop-jws-verify-without-algorithm
+    languages: [typescript, javascript]
+    severity: ERROR
+    message: >-
+      jws.verify() is called without naming the expected algorithm, so the
+      token's own header decides how it is checked. Pin the algorithm (for
+      example jws.verify(token, 'RS256', key)) or use jwt.verify with an
+      algorithms list.
+    patterns:
+      - pattern-either:
+          - pattern: jws.verify($TOKEN, $KEY)
+          - pattern: (jws.verify as $T)($TOKEN, $KEY)
+    metadata:
+      category: security
+      cwe: "CWE-347: Improper Verification of Cryptographic Signature"
+      owasp: "A02:2021 - Cryptographic Failures"
+      confidence: MEDIUM
